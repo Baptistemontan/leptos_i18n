@@ -5,7 +5,10 @@ use std::{
     future::Future,
     marker::PhantomData,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use leptos::{either::Either, ev, prelude::*};
@@ -404,6 +407,87 @@ fn update_path_effect<L: Locale>(
     }
 }
 
+/// Wait until the browser commits `expected_pathname` to `window.location.pathname`,
+/// then replace it with `new_path`.
+///
+/// Link clicks update the router's reactive URL signal immediately but only push to
+/// browser history once the target route finishes loading (e.g. lazy routes or
+/// `<Router set_is_routing>` with async data). Waiting avoids replacing the previous
+/// page's history entry before the new one is pushed.
+///
+/// Checks once per animation frame (starting on the next frame, which also keeps the
+/// workaround for https://github.com/leptos-rs/leptos/issues/2979). Stops without
+/// navigating when `alive` becomes `false` (the effect re-ran or was disposed), if
+/// the router is disposed, if a newer navigation supersedes `expected_pathname`, or
+/// if the locale changes away from `expected_locale`.
+// TODO FIXME: see https://github.com/leptos-rs/leptos/issues/2979
+// It works for now, but it is not ideal.
+#[allow(clippy::too_many_arguments)]
+fn replace_after_commit<L, F>(
+    alive: Arc<AtomicBool>,
+    location_pathname: Memo<String>,
+    i18n: I18nContext<L>,
+    navigate: F,
+    expected_pathname: String,
+    expected_locale: L,
+    new_path: String,
+    history: Rc<HistoryChange<L>>,
+) where
+    L: Locale,
+    F: Fn(&str, NavigateOptions) + 'static,
+{
+    request_animation_frame(move || {
+        if !alive.load(Ordering::Relaxed) {
+            return;
+        }
+
+        // Read the router pathname first with a non-panicking accessor so we bail out
+        // cleanly if the router was disposed or a newer navigation superseded this one.
+        let still_same_pathname = location_pathname
+            .try_with_untracked(|path| path == &expected_pathname)
+            .unwrap_or(false);
+        if !still_same_pathname {
+            return;
+        }
+
+        if i18n.get_locale_untracked() != expected_locale {
+            // On Back/Forward, `check_history_change` runs after this effect, arms the
+            // pending flag for it, and switches the locale; this dropped correction was
+            // the only consumer of that flag, and an armed flag would make the next link
+            // with a locale prefix switch back to the current locale.
+            history.take();
+            return;
+        }
+
+        let Ok(browser_pathname) = window().location().pathname() else {
+            return;
+        };
+
+        if browser_pathname == expected_pathname {
+            navigate(
+                &new_path,
+                NavigateOptions {
+                    resolve: false,
+                    replace: true,
+                    scroll: false,
+                    ..Default::default()
+                },
+            );
+        } else {
+            replace_after_commit(
+                alive,
+                location_pathname,
+                i18n,
+                navigate,
+                expected_pathname,
+                expected_locale,
+                new_path,
+                history,
+            );
+        }
+    });
+}
+
 fn correct_locale_prefix_effect<L: Locale>(
     i18n: I18nContext<L>,
     base_path: &'static str,
@@ -431,25 +515,29 @@ fn correct_locale_prefix_effect<L: Locale>(
             path_locale.unwrap_or(current_locale)
         };
 
+        let expected_pathname = location.pathname.get_untracked();
         let new_path = get_new_path(&location, base_path, new_locale, path_locale, &segments);
 
         let navigate = navigate.clone();
 
         i18n.set_locale(new_locale);
 
-        // TODO FIXME: see https://github.com/leptos-rs/leptos/issues/2979
-        // It works for now, but it is not ideal.
-        request_animation_frame(move || {
-            navigate(
-                &new_path,
-                NavigateOptions {
-                    resolve: false,
-                    replace: true,
-                    scroll: false,
-                    ..Default::default()
-                },
-            );
+        let alive = Arc::new(AtomicBool::new(true));
+        on_cleanup({
+            let alive = Arc::clone(&alive);
+            move || alive.store(false, Ordering::Relaxed)
         });
+
+        replace_after_commit(
+            alive,
+            location.pathname,
+            i18n,
+            navigate,
+            expected_pathname,
+            new_locale,
+            new_path,
+            history.clone(),
+        );
     }
 }
 
