@@ -358,24 +358,31 @@ impl<L: PartialEq> HistoryChange<L> {
     }
 }
 
+/// Predicate reporting whether a pathname is rendered by this `I18nRoute`.
+/// The handlers of an `I18nRoute` only act on paths that this `I18nRoute` renders.
+type PathPredicate = Rc<dyn Fn(&str) -> bool>;
+
 /// navigate to a new path when the locale changes
 fn update_path_effect<L: Locale>(
     i18n: I18nContext<L>,
     base_path: &'static str,
     history: Rc<HistoryChange<L>>,
     segments: Arc<RouteSegments<L>>,
+    matches_route: PathPredicate,
 ) -> impl Fn(Option<L>) -> L + 'static {
     let location = use_location();
     let navigate = use_navigate();
     move |prev_loc: Option<L>| {
-        let path_locale = location
-            .pathname
-            .with_untracked(|path| get_locale_from_path::<L>(path, base_path));
         let new_locale = i18n.get_locale();
         // don't react on history change, the URL is already the one we want.
         if let Some(new_locale) = history.take_locale() {
             return new_locale;
         }
+        let Some(path_locale) = location.pathname.with_untracked(|path| {
+            matches_route(path).then(|| get_locale_from_path::<L>(path, base_path))
+        }) else {
+            return new_locale;
+        };
         let Some(prev_loc) = prev_loc else {
             return new_locale;
         };
@@ -409,17 +416,22 @@ fn correct_locale_prefix_effect<L: Locale>(
     base_path: &'static str,
     segments: Arc<RouteSegments<L>>,
     history: Rc<HistoryChange<L>>,
+    matches_route: PathPredicate,
 ) -> impl Fn(Option<()>) + 'static {
     let location = use_location();
     let navigate = use_navigate();
     move |_| {
         let path_locale = location
             .pathname
-            .with(|path| get_locale_from_path::<L>(path, base_path));
+            .with(|path| matches_route(path).then(|| get_locale_from_path::<L>(path, base_path)));
         let current_locale = i18n.get_locale_untracked();
 
         // consume it even when returning early, this pathname change is the one it was armed for.
         let history_changed = history.take();
+
+        let Some(path_locale) = path_locale else {
+            return;
+        };
 
         if current_locale == path_locale.unwrap_or_default() {
             return;
@@ -457,13 +469,17 @@ fn check_history_change<L: Locale>(
     i18n: I18nContext<L>,
     base_path: &'static str,
     history: Rc<HistoryChange<L>>,
+    matches_route: PathPredicate,
 ) -> impl Fn(ev::PopStateEvent) + 'static {
     let location = use_location();
 
     move |_| {
-        let path_locale = location
-            .pathname
-            .with_untracked(|path| get_locale_from_path::<L>(path, base_path).unwrap_or_default());
+        let Some(path_locale) = location.pathname.with_untracked(|path| {
+            matches_route(path)
+                .then(|| get_locale_from_path::<L>(path, base_path).unwrap_or_default())
+        }) else {
+            return;
+        };
 
         if history.record(i18n.get_locale_untracked(), path_locale) {
             i18n.set_locale(path_locale);
@@ -523,6 +539,7 @@ fn view_wrapper<L, View>(
     route_locale: Option<L>,
     base_path: &'static str,
     segments: Arc<RouteSegments<L>>,
+    matches_route: PathPredicate,
 ) -> Either<View, impl ChooseView>
 where
     L: Locale,
@@ -553,19 +570,24 @@ where
         base_path,
         history.clone(),
         segments.clone(),
+        matches_route.clone(),
     ));
 
     // listen for history changes
     let handle = window_event_listener(
         ev::popstate,
-        check_history_change(i18n, base_path, history.clone()),
+        check_history_change(i18n, base_path, history.clone(), matches_route.clone()),
     );
 
     on_cleanup(move || handle.remove());
 
     // correct the url when using <a> that removes the locale prefix
     Effect::new(correct_locale_prefix_effect(
-        i18n, base_path, segments, history,
+        i18n,
+        base_path,
+        segments,
+        history,
+        matches_route,
     ));
 
     match redir {
@@ -586,7 +608,7 @@ pub fn i18n_routing<L: Locale, View, Chil>(
 ) -> impl MatchNestedRoutes + Clone
 where
     View: ChooseView + Clone,
-    Chil: MatchNestedRoutes + Clone + 'static,
+    Chil: MatchNestedRoutes + Send + Clone + 'static,
 {
     let children = children.into_inner();
     let base_route = NestedRoute::new(StaticSegment(""), view)
@@ -618,6 +640,32 @@ impl<L, View, Chil> I18nNestedRoute<L, View, Chil> {
             base_path,
             segments,
         }
+    }
+}
+
+impl<L: Locale, View, Chil> I18nNestedRoute<L, View, Chil>
+where
+    Chil: MatchNestedRoutes + Send + Clone + 'static,
+    Chil::Match: MatchParams,
+    View: ChooseView + Clone,
+{
+    /// Returns whether `path` is rendered by this `I18nRoute`.
+    /// The handlers of an `I18nRoute` only act on paths that this `I18nRoute` renders.
+    fn matches_path(&self, path: &str) -> bool {
+        let base = self.base_path.trim_matches('/');
+        let rest = if base.is_empty() {
+            path
+        } else {
+            let Some(rest) = path.trim_start_matches('/').strip_prefix(base) else {
+                return false;
+            };
+            if !(rest.is_empty() || rest.starts_with('/')) {
+                return false;
+            }
+            rest
+        };
+        let (matched, remaining) = self.match_nested(rest);
+        matched.is_some() && (remaining.is_empty() || remaining == "/")
     }
 }
 
@@ -657,20 +705,19 @@ fn get_current_route_locale<L: Locale>() -> L {
 #[doc(hidden)]
 pub struct I18nRouteMatch<L, View, Chil>
 where
-    Chil: MatchNestedRoutes + 'static,
+    Chil: MatchNestedRoutes + Send + Clone + 'static,
     Chil::Match: MatchParams,
     View: ChooseView + Clone,
 {
     locale: Option<L>,
-    base_path: &'static str,
     matched: String,
     inner_match: <BaseRoute<View, Chil> as MatchNestedRoutes>::Match,
-    segments: Arc<RouteSegments<L>>,
+    i18n_route: I18nNestedRoute<L, View, Chil>,
 }
 
 impl<L, View, Chil> MatchParams for I18nRouteMatch<L, View, Chil>
 where
-    Chil: MatchNestedRoutes + 'static,
+    Chil: MatchNestedRoutes + Send + Clone + 'static,
     Chil::Match: MatchParams,
     View: ChooseView + Clone,
 {
@@ -682,7 +729,7 @@ where
 impl<L, View, Chil> MatchInterface for I18nRouteMatch<L, View, Chil>
 where
     L: Locale,
-    Chil: MatchNestedRoutes + 'static,
+    Chil: MatchNestedRoutes + Send + Clone + 'static,
     Chil::Match: MatchParams,
     View: ChooseView + Clone,
 {
@@ -699,12 +746,18 @@ where
     fn into_view_and_child(self) -> (impl ChooseView, Option<Self::Child>) {
         let (view, child) = MatchInterface::into_view_and_child(self.inner_match);
         let to_preload = view.clone();
+        let locale = self.locale;
+        let i18n_route = self.i18n_route;
         let new_view = move || {
+            let route_for_predicate = i18n_route.clone();
+            let matches_route: PathPredicate =
+                Rc::new(move |path| route_for_predicate.matches_path(path));
             view_wrapper(
                 view.clone(),
-                self.locale,
-                self.base_path,
-                self.segments.clone(),
+                locale,
+                i18n_route.base_path,
+                i18n_route.segments.clone(),
+                matches_route,
             )
         };
         (ViewWrapper(new_view, to_preload), child)
@@ -713,7 +766,7 @@ where
 
 impl<L: Locale, View, Chil> MatchNestedRoutes for I18nNestedRoute<L, View, Chil>
 where
-    Chil: MatchNestedRoutes + 'static,
+    Chil: MatchNestedRoutes + Send + Clone + 'static,
     Chil::Match: MatchParams,
     View: ChooseView + Clone,
 {
@@ -743,8 +796,7 @@ where
                             locale: Some(locale),
                             matched,
                             inner_match,
-                            base_path: self.base_path,
-                            segments: self.segments.clone(),
+                            i18n_route: self.clone(),
                         };
                         Some((Some((route_match_id, route_match)), remaining))
                     })
@@ -757,8 +809,7 @@ where
                         locale: None,
                         matched: String::new(),
                         inner_match,
-                        base_path: self.base_path,
-                        segments: self.segments.clone(),
+                        i18n_route: self.clone(),
                     };
                     (Some((route_match_id, route_match)), remaining)
                 })
