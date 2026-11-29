@@ -2156,6 +2156,8 @@ dependencies = [
 name = "leptos_i18n_router"
 version = "0.6.4"
 dependencies = [
+ "any_spawner",
+ "hydration_context",
  "leptos",
  "leptos_i18n",
  "leptos_router",

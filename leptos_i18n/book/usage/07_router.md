@@ -109,8 +109,11 @@ view! {
 }
 ```
 
-And the `Menu` component uses localization, you could be surprised to see that sometimes there is a mismatch between the locale used by the `Menu` and the one inside the router.
-This is due to the locale being read from the URL only when the `I18nRoute` is rendered. So the context may be initialized with another locale, and then hit the router that updates it.
+And the `Menu` component uses localization, you could be surprised to see that with client-side rendering (CSR) the `Menu` first renders with another locale than the one inside the router.
+This is due to the locale being read from the URL only when the `I18nRoute` is rendered in the browser. So the context may be initialized with another locale (from a cookie or the browser settings), and then hit the router that updates it; the `Menu` then updates too.
+
+On the server this does not happen: the `I18nRoute` applies the locale of the URL when it is created, before anything is rendered, so the whole page is rendered in that locale.
+In both cases, a value read eagerly from the context (for example with `get_locale_untracked` in the body of a component created before the `I18nRoute`) still sees the earlier locale.
 
 One solution would be to use the `Menu` component inside the `I18nRoute`:
 
