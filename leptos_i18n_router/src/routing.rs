@@ -577,6 +577,44 @@ where
     }
 }
 
+/// Applies the locale encoded in the current URL before the view tree renders on the server.
+///
+/// Server HTML is written in document order, so content rendered before `<Routes>` (such as a
+/// header or nav bar) would otherwise use the cookie or `Accept-Language` locale before
+/// `view_wrapper` runs. Matching the route during view construction ensures the URL locale
+/// applies to the whole response.
+#[cfg(feature = "ssr")]
+fn apply_ssr_url_locale<L, View, Chil>(route: &I18nNestedRoute<L, View, Chil>)
+where
+    L: Locale,
+    View: ChooseView + Clone,
+    Chil: MatchNestedRoutes + 'static,
+{
+    let locale = use_location().pathname.with_untracked(|path| {
+        let base = route.base_path.trim_matches('/');
+        let path = if base.is_empty() {
+            path.as_str()
+        } else {
+            let rest = path.trim_start_matches('/').strip_prefix(base)?;
+            if !(rest.is_empty() || rest.starts_with('/')) {
+                return None;
+            }
+            rest
+        };
+
+        let (matched, remaining) = route.match_nested(path);
+        let (_, matched) = matched?;
+        if !(remaining.is_empty() || remaining == "/") {
+            return None;
+        }
+        matched.locale
+    });
+
+    if let Some(locale) = locale {
+        use_i18n_context::<L>().set_locale(locale);
+    }
+}
+
 #[doc(hidden)]
 pub fn i18n_routing<L: Locale, View, Chil>(
     base_path: &'static str,
@@ -595,7 +633,12 @@ where
 
     let segments = generate_routes_for_each_locale::<L, _, _>(&base_route);
 
-    I18nNestedRoute::new(base_path, base_route, Arc::new(segments))
+    let route = I18nNestedRoute::new(base_path, base_route, Arc::new(segments));
+
+    #[cfg(feature = "ssr")]
+    apply_ssr_url_locale(&route);
+
+    route
 }
 
 type RouteSegments<L> = HashMap<L, Vec<Vec<PathSegment>>>;
