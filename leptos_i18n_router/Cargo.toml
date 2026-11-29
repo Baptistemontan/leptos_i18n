@@ -15,6 +15,14 @@ leptos_i18n = { workspace = true }
 leptos = { workspace = true, default-features = false }
 leptos_router = { workspace = true, default-features = false }
 
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+leptos = { workspace = true, features = ["csr"] }
+leptos_i18n = { workspace = true, features = ["csr"] }
+futures = { workspace = true, features = ["std"] }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-test = { workspace = true, features = ["std"] }
+web-sys = { workspace = true, features = ["Document", "History", "HtmlElement", "Location", "Window"] }
+
 [features]
 ssr = ["leptos/ssr", "leptos_router/ssr", "leptos_i18n/ssr"]
 
