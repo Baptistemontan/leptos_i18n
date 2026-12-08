@@ -16,7 +16,7 @@ use leptos_i18n_parser::{
         parsed_value::ParsedValue,
     },
     utils::{
-        UnwrapAt,
+        UnwrapAt, icu_data_locale,
         key::{Key, KeyPath},
     },
 };
@@ -403,10 +403,10 @@ fn create_locales_enum(
     };
     let ld = icu_locale::LocaleDirectionality::new_common();
 
-    let locids = locales
+    let icu_locales = locales
         .iter()
         .map(|locale| match locale.name.parse::<icu_locale::Locale>() {
-            Ok(loc) => Ok((locale, loc.id)),
+            Ok(loc) => Ok((locale, icu_data_locale(loc.clone()), loc)),
             Err(err) => Err(Error::InvalidLocale {
                 locale: locale.name.clone(),
                 err,
@@ -415,8 +415,25 @@ fn create_locales_enum(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let direction_match_arms = locids.iter().map(|(locale, locid)| {
-        let dir = match ld.get(locid) {
+    let mut static_icu_data_locales = Vec::new();
+    let mut as_icu_data_locale_match_arms = Vec::new();
+    for (locale, data_locale, icu_locale) in &icu_locales {
+        if data_locale == icu_locale {
+            as_icu_data_locale_match_arms
+                .push(quote!(#enum_ident::#locale => l_i18n_crate::Locale::as_icu_locale(self)));
+        } else {
+            let ident = format_ident!(
+                "{}_ICU_DATA_LOCALE",
+                locale.name.to_uppercase().replace('-', "_")
+            );
+            let data_locale = data_locale.to_string();
+            static_icu_data_locales.push(quote!(static #ident: std::sync::LazyLock<l_i18n_crate::reexports::icu::locid::Locale> = std::sync::LazyLock::new(|| #data_locale.parse().expect("Valid locale"));));
+            as_icu_data_locale_match_arms.push(quote!(#enum_ident::#locale => &#ident));
+        }
+    }
+
+    let direction_match_arms = icu_locales.iter().map(|(locale, data_locale, _)| {
+        let dir = match ld.get(&data_locale.id) {
             Some(icu_locale::Direction::LeftToRight) => quote!(LeftToRight),
             Some(icu_locale::Direction::RightToLeft) => quote!(RightToLeft),
             _ => quote!(Auto),
@@ -512,6 +529,17 @@ fn create_locales_enum(
                 match self {
                     #(
                         #as_icu_locale_match_arms,
+                    )*
+                }
+            }
+
+            fn as_icu_data_locale(self) -> &'static l_i18n_crate::reexports::icu::locid::Locale {
+                #(
+                    #static_icu_data_locales
+                )*
+                match self {
+                    #(
+                        #as_icu_data_locale_match_arms,
                     )*
                 }
             }

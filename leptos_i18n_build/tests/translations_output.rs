@@ -56,6 +56,18 @@ fn written_translations_are_valid_json() {
     assert!(strings.iter().any(|s| s.contains('\u{301}')));
 }
 
+/// The runtime loads ICU data with the CLDR aliases of the locale resolved
+/// (`tl` to `fil`), so the data has to be exported for that locale.
+#[test]
+fn icu_data_locales_resolve_aliases() {
+    let parsed = parse_fixtures(&[("en", "{}"), ("tl-PH", "{}")]);
+    let locales = parsed
+        .get_locales_langids()
+        .map(|family| family.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(locales, ["en", "fil-PH"]);
+}
+
 /// Datagen returns `Result`, so an unusable output path has to surface as an
 /// error rather than take the whole build script down with a panic.
 #[test]

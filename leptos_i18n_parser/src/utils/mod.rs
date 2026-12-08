@@ -73,6 +73,17 @@ impl Display for Location {
     }
 }
 
+/// Returns the locale to load ICU data (plural rules, formatters, script direction) with:
+/// `locale` with its CLDR aliases resolved.
+///
+/// CLDR has data only under the canonical language code (`fil`, not its alias `tl`),
+/// and ICU4X does not resolve aliases when loading data: `tl` would fall back to the
+/// root locale, which for plurals only has the `other` category.
+pub fn icu_data_locale(mut locale: icu_locale::Locale) -> icu_locale::Locale {
+    icu_locale::LocaleCanonicalizer::new_common().canonicalize(&mut locale);
+    locale
+}
+
 /// We should avoid to panic as much as possible, and return the Error enum instead,
 /// but there is cases where unwrap *should* be good, like when accessing a value in a Map where the keys are already known
 /// This trait serves as a easy unwrap where the code position can be given.

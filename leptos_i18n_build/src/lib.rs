@@ -20,6 +20,7 @@ use leptos_i18n_parser::parse_locales::{
     locale::{BuildersKeys, Locale},
     parse_locales,
 };
+use leptos_i18n_parser::utils::icu_data_locale;
 use std::collections::HashMap;
 use std::{
     collections::HashSet,
@@ -159,10 +160,13 @@ impl TranslationsInfos {
         }
     }
 
-    /// Return an iterator containing each locales in the form of `LanguageIdentifier`.
+    /// Return an iterator containing each locales in the form of `DataLocaleFamily`,
+    /// with their CLDR aliases resolved, as this is the locale the ICU data is loaded with.
     pub fn get_locales_langids(&self) -> impl Iterator<Item = DataLocaleFamily> + '_ {
-        self.get_locales()
-            .map(|locale| locale.parse::<DataLocaleFamily>().unwrap())
+        self.get_locales().map(|locale| {
+            let locale = icu_data_locale(locale.parse().unwrap());
+            locale.to_string().parse::<DataLocaleFamily>().unwrap()
+        })
     }
 
     fn get_icu_keys_inner(&self, used_icu_keys: &mut HashSet<FormatterOptions>) {
