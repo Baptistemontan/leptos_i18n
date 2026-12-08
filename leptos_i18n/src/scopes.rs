@@ -136,6 +136,10 @@ impl<L: Locale, S: Scope<L>> Locale<L> for ScopedLocale<L, S> {
         <L as Locale>::as_icu_locale(self.locale)
     }
 
+    fn as_icu_data_locale(self) -> &'static IcuLocale {
+        <L as Locale>::as_icu_data_locale(self.locale)
+    }
+
     fn get_all() -> &'static [L] {
         <L as Locale>::get_all()
     }

@@ -71,7 +71,7 @@ fn get_currency_formatter<L: Locale>(
     use data_provider::IcuDataProvider;
 
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
+        let locale = locale.as_icu_data_locale();
         let currency_formatters = formatters.currency.entry(locale).or_default();
         let currency_formatter = currency_formatters
             .entry((width, currency_code))
@@ -99,7 +99,7 @@ fn get_num_formatter<L: Locale>(
     use data_provider::IcuDataProvider;
 
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
+        let locale = locale.as_icu_data_locale();
         let num_formatters = formatters.num.entry(locale).or_default();
         let num_formatter = num_formatters.entry(grouping_strategy).or_insert_with(|| {
             let formatter = formatters
@@ -122,7 +122,7 @@ fn get_date_formatter<L: Locale>(
     use data_provider::IcuDataProvider;
 
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
+        let locale = locale.as_icu_data_locale();
         let date_formatters = formatters.date.entry(locale).or_default();
         let date_formatter = date_formatters
             .entry((length, alignment, year_style))
@@ -147,7 +147,7 @@ fn get_time_formatter<L: Locale>(
     use data_provider::IcuDataProvider;
 
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
+        let locale = locale.as_icu_data_locale();
         let time_formatters = formatters.time.entry(locale).or_default();
         let time_formatter = time_formatters
             .entry((length, alignment, time_precision))
@@ -173,7 +173,7 @@ fn get_datetime_formatter<L: Locale>(
     use data_provider::IcuDataProvider;
 
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
+        let locale = locale.as_icu_data_locale();
         let datetime_formatters = formatters.datetime.entry(locale).or_default();
         let datetime_formatter = datetime_formatters
             .entry((length, alignment, time_precision, year_style))
@@ -201,7 +201,7 @@ fn get_list_formatter<L: Locale>(
     length: ListLength,
 ) -> &'static ListFormatter {
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
+        let locale = locale.as_icu_data_locale();
         let list_formatters = formatters.list.entry(locale).or_default();
         let list_formatter = list_formatters
             .entry((list_type, length))
@@ -222,7 +222,7 @@ pub fn get_plural_rules<L: Locale>(
     use data_provider::IcuDataProvider;
 
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
+        let locale = locale.as_icu_data_locale();
         let plural_rules = formatters.plural_rule.entry(locale).or_default();
         let plural_rules = plural_rules.entry(plural_rule_type).or_insert_with(|| {
             let plural_rules = formatters
@@ -734,5 +734,87 @@ pub(crate) mod data_provider {
             self.get_provider()
                 .try_new_currency_formatter(locale, currency_code, width, options)
         }
+    }
+}
+
+// CLDR has data for `fil` only, and lists `tl` as an alias of `fil`.
+#[cfg(test)]
+mod test {
+    leptos_i18n_macro::declare_locales! {
+        path: crate,
+        default: "en",
+        locales: ["en", "tl-PH", "fil-PH"],
+        en: {},
+        tl_PH: {},
+        fil_PH: {},
+    }
+
+    use crate::Locale as _;
+    use i18n::Locale;
+    use icu_locale::{langid, locale};
+
+    #[test]
+    #[cfg(feature = "plurals")]
+    fn plural_rules_of_a_language_alias() {
+        use super::get_plural_rules;
+        use icu_plurals::{PluralCategory, PluralRuleType};
+
+        let cardinal = get_plural_rules(Locale::tl_PH, PluralRuleType::Cardinal);
+        assert_eq!(cardinal.category_for(1), PluralCategory::One);
+        assert_eq!(cardinal.category_for(4), PluralCategory::Other);
+
+        let ordinal = get_plural_rules(Locale::tl_PH, PluralRuleType::Ordinal);
+        assert_eq!(ordinal.category_for(1), PluralCategory::One);
+        assert_eq!(ordinal.category_for(2), PluralCategory::Other);
+    }
+
+    // `ScopedLocale` must forward to the locale it wraps, the trait default does not resolve aliases.
+    #[test]
+    fn icu_data_locale_of_a_scoped_language_alias() {
+        let scoped = Locale::tl_PH.scope::<i18n::I18nKeys>();
+        assert_eq!(
+            crate::Locale::as_icu_data_locale(scoped),
+            Locale::tl_PH.as_icu_data_locale()
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "format_list")]
+    fn list_formatter_of_a_language_alias() {
+        use super::{ListLength, get_list_formatter, list::ListType};
+
+        let format = |locale| {
+            get_list_formatter(locale, ListType::And, ListLength::Wide)
+                .format(["a", "b", "c"].iter())
+                .to_string()
+        };
+        assert_eq!(format(Locale::tl_PH), format(Locale::fil_PH));
+    }
+
+    #[test]
+    #[cfg(feature = "format_datetime")]
+    fn date_formatter_of_a_language_alias() {
+        use super::{Alignment, Length, YearStyle, get_date_formatter};
+
+        let date = icu_calendar::Date::try_new_iso(2024, 3, 5).unwrap();
+        let format = |locale| {
+            get_date_formatter(locale, Length::Long, Alignment::Auto, YearStyle::Auto)
+                .format(&date)
+                .to_string()
+        };
+        assert_eq!(format(Locale::tl_PH), format(Locale::fil_PH));
+    }
+
+    #[test]
+    fn direction_of_a_language_alias() {
+        assert_eq!(Locale::tl_PH.direction(), Locale::fil_PH.direction());
+    }
+
+    #[test]
+    fn language_alias_is_kept_as_declared() {
+        assert_eq!(Locale::tl_PH.as_str(), "tl-PH");
+        assert_eq!(Locale::tl_PH.as_langid(), &langid!("tl-PH"));
+        assert_eq!(Locale::tl_PH.as_icu_locale(), &locale!("tl-PH"));
+        assert_eq!(Locale::find_locale(&["tl-PH"]), Locale::tl_PH);
     }
 }

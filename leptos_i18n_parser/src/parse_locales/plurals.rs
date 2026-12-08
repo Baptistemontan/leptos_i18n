@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     parse_locales::error::Diagnostics,
-    utils::{Key, KeyPath, Loc, UnwrapAt},
+    utils::{Key, KeyPath, Loc, UnwrapAt, icu_data_locale},
 };
 
 use super::parsed_value::ParsedValue;
@@ -98,6 +98,7 @@ impl Plurals {
                     locale: locale.name.clone(),
                     err,
                 })?;
+        let locale = icu_data_locale(locale);
         let plural_rules = PluralRules::try_new(locale.into(), self.rule_type.into())
             .map_err(Error::PluralRulesError)?;
 

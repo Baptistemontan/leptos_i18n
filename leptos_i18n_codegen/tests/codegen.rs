@@ -750,6 +750,63 @@ fn plural_looking_keys_with_no_other() {
     }
 }
 
+#[test]
+#[cfg_attr(not(feature = "plurals"), ignore = "requires the `plurals` feature")]
+fn plural_forms_of_a_language_alias() {
+    use leptos_i18n_parser::parse_locales::plurals::{PluralForm, PluralRuleType};
+
+    // CLDR has plural rules for `fil` only, and lists `tl` as an alias of `fil`:
+    // `tl` must use them, or its `_one` forms are reported as unused.
+    let file = r#"{ "c_one": "1", "c_other": "o", "o_ordinal_one": "1", "o_ordinal_other": "o" }"#;
+    for locale in ["tl", "tl-PH", "fil-PH"] {
+        let (_code, diag) = gen_code(&[(locale, file)], &[]).unwrap();
+        assert!(diag.errors().is_empty(), "{locale}: {:?}", &*diag.errors());
+        assert!(
+            diag.warnings().is_empty(),
+            "{locale}: {:?}",
+            &*diag.warnings()
+        );
+    }
+
+    // a language without a `one` form still reports it, for both rule types
+    let (_code, diag) = gen_code(&[("ja", file)], &[]).unwrap();
+    let warnings = diag.warnings();
+    assert!(
+        matches!(
+            &*warnings,
+            [
+                Warning::UnusedForm {
+                    form: PluralForm::One,
+                    rule_type: PluralRuleType::Cardinal,
+                    ..
+                },
+                Warning::UnusedForm {
+                    form: PluralForm::One,
+                    rule_type: PluralRuleType::Ordinal,
+                    ..
+                },
+            ]
+        ),
+        "{:?}",
+        &*warnings
+    );
+}
+
+#[test]
+#[cfg_attr(not(feature = "plurals"), ignore = "requires the `plurals` feature")]
+#[cfg_attr(
+    feature = "dynamic_load",
+    ignore = "with `dynamic_load` the strings aren't in the generated code"
+)]
+fn count_arg_selects_the_form_of_a_language_alias() {
+    // the count is known at build time, so the form is selected by the parser
+    let file = r#"{ "c_one": "{{ x }} one form", "c_other": "{{ x }} other form", "fk": "$t(c, {\"count\": 1, \"x\": \"fk\"})" }"#;
+    let (code, diag) = gen_code(&[("tl-PH", file)], &[]).unwrap();
+    assert!(diag.errors().is_empty(), "{:?}", &*diag.errors());
+    assert!(code.contains("\"fk one form\""));
+    assert!(!code.contains("\"fk other form\""));
+}
+
 // *********************************************
 // * REGRESSIONS
 // * fixed bugs, see https://github.com/Baptistemontan/leptos_i18n/pull/327
