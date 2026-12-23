@@ -223,15 +223,22 @@ fn flatten_string(
 }
 
 pub fn to_token_stream(this: &ParsedValue, strings_count: usize) -> TokenStream {
+    match &mut to_parts(this, strings_count)[..] {
+        [value] => std::mem::take(value),
+        values => fit_in_leptos_tuple(values),
+    }
+}
+
+/// The views that make up the value, at least one.
+pub fn to_parts(this: &ParsedValue, strings_count: usize) -> Vec<TokenStream> {
     let mut tokens = Vec::new();
     let locale_field = Key::new(LOCALE_FIELD_KEY).unwrap_at("LOCALE_FIELD_KEY");
     flatten(this, &mut tokens, &locale_field, strings_count);
 
-    match &mut tokens[..] {
-        [] => quote!(""),
-        [value] => std::mem::take(value),
-        values => fit_in_leptos_tuple(values),
+    if tokens.is_empty() {
+        tokens.push(quote!(""));
     }
+    tokens
 }
 
 pub fn as_string_impl(this: &ParsedValue, strings_count: usize) -> TokenStream {

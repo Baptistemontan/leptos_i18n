@@ -289,6 +289,60 @@ pub fn future_renderer<IV: IntoView + 'static + Clone, F: Future<Output = IV> + 
     move || fut.get()
 }
 
+/// The view of a key with interpolated values.
+#[doc(hidden)]
+#[cfg(not(all(erase_components, not(feature = "dynamic_load"))))]
+pub trait InterpolatedView: IntoView + Clone + 'static {}
+
+#[cfg(not(all(erase_components, not(feature = "dynamic_load"))))]
+impl<T: IntoView + Clone + 'static> InterpolatedView for T {}
+
+/// The view of a key with interpolated values, which is an `AnyView` and can't be cloned.
+#[doc(hidden)]
+#[cfg(all(erase_components, not(feature = "dynamic_load")))]
+pub trait InterpolatedView: IntoView + 'static {}
+
+#[cfg(all(erase_components, not(feature = "dynamic_load")))]
+impl<T: IntoView + 'static> InterpolatedView for T {}
+
+/// Takes the view of one locale in two forms, and expands to one of them: the variant of an
+/// `EitherOf*` for this locale, or the parts of the view.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(all(erase_components, not(feature = "dynamic_load"))))]
+macro_rules! __locale_view {
+    ($either:expr, [$($part:expr),*]) => {
+        $either
+    };
+}
+
+/// The `EitherOf*` has another type for each key, so the rendering code is compiled again for each
+/// key. Erased parts have the same type for all keys and locales.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(all(erase_components, not(feature = "dynamic_load")))]
+macro_rules! __locale_view {
+    ($either:expr, [$part:expr]) => {
+        $crate::reexports::leptos::prelude::IntoAny::into_any($part)
+    };
+    ($either:expr, [$($part:expr),*]) => {
+        $crate::__private::join_parts(::std::vec![
+            $($crate::reexports::leptos::prelude::IntoAny::into_any($part)),*
+        ])
+    };
+}
+
+#[doc(hidden)]
+pub use crate::__locale_view as locale_view;
+
+#[doc(hidden)]
+#[cfg(all(erase_components, not(feature = "dynamic_load")))]
+pub fn join_parts(parts: Vec<leptos::prelude::AnyView>) -> leptos::prelude::AnyView {
+    use leptos::{prelude::IntoAny, tachys::view::iterators::StaticVec};
+
+    StaticVec::from(parts).into_any()
+}
+
 #[doc(hidden)]
 #[cfg(feature = "plurals")]
 pub fn get_plural_category_for<L, F>(
