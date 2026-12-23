@@ -2,6 +2,8 @@ use proc_macro2::{TokenStream, TokenTree};
 use quote::{ToTokens, TokenStreamExt, format_ident, quote};
 use syn::{Expr, Ident, Token, buffer::Cursor, parse::ParseBuffer};
 
+use super::OutputType;
+
 pub enum InterpolatedValue {
     // form t!(i18n, key, count)
     Var(Ident),
@@ -119,13 +121,20 @@ impl InterpolatedValue {
         }
     }
 
-    pub fn param(&mut self) -> (Ident, TokenStream) {
+    pub fn param(&mut self, output_type: OutputType) -> (Ident, TokenStream) {
         match self {
             InterpolatedValue::Var(ident) => (ident.clone(), quote!(#ident)),
             InterpolatedValue::Comp(ident) => (ident.clone(), quote!(#ident)),
             InterpolatedValue::AssignedVar { key, value } => {
                 let key = key.clone();
-                let ts = quote!(#value);
+                let ts = match value {
+                    Expr::Closure(closure)
+                        if output_type == OutputType::View && closure.inputs.is_empty() =>
+                    {
+                        quote!(leptos_i18n::__private::share_fn(#closure))
+                    }
+                    _ => quote!(#value),
+                };
                 *self = InterpolatedValue::Var(key.clone());
                 (key.clone(), ts)
             }

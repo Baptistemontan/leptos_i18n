@@ -47,8 +47,10 @@ pub fn t_macro_inner(
     let (builder_fn, build_fn) = output_type.build_fns();
 
     let (inner, params) = if let Some(interpolations) = interpolations.as_mut() {
-        let (keys, values): (Vec<_>, Vec<_>) =
-            interpolations.iter_mut().map(|inter| inter.param()).unzip();
+        let (keys, values): (Vec<_>, Vec<_>) = interpolations
+            .iter_mut()
+            .map(|inter| inter.param(output_type))
+            .unzip();
         let params = quote! {
             let (#(#keys,)*) = (#(#values,)*);
         };
@@ -129,10 +131,10 @@ impl OutputType {
                     quote! {
                         {
                             #params
-                            move || {
+                            leptos_i18n::__private::share_view_fn(move || {
                                 #clone_values
                                 #ts
-                            }
+                            })
                         }
                     }
                 }

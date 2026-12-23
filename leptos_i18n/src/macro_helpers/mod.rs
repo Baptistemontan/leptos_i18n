@@ -286,7 +286,48 @@ pub fn future_renderer<IV: IntoView + 'static + Clone, F: Future<Output = IV> + 
 ) -> impl IntoView {
     use leptos::prelude::{AsyncDerived, Get};
     let fut = AsyncDerived::new_unsync(fut);
-    move || fut.get()
+    share_view_fn(move || fut.get())
+}
+
+#[doc(hidden)]
+#[cfg(not(erase_components))]
+pub fn share_fn<F>(f: F) -> F {
+    f
+}
+
+/// Gives every closure returning `T` the same type, so that Leptos rendering code is
+/// instantiated once per `T` instead of once per closure.
+#[doc(hidden)]
+#[cfg(erase_components)]
+pub fn share_fn<'a, T: 'a>(
+    f: impl Fn() -> T + Send + Sync + 'a,
+) -> impl Fn() -> T + Clone + Send + Sync {
+    use std::sync::Arc;
+
+    // A closure's type depends on the generics of the function it is created in: this one must
+    // not be generic over the type of `f`.
+    fn call<T>(f: Arc<dyn Fn() -> T + Send + Sync + '_>) -> impl Fn() -> T + Clone + Send + Sync {
+        move || f()
+    }
+
+    call(Arc::new(f))
+}
+
+#[doc(hidden)]
+#[cfg(not(erase_components))]
+pub fn share_view_fn<F>(f: F) -> F {
+    f
+}
+
+/// Same as `share_fn`, but also erases the view, as its type is different for each key.
+#[doc(hidden)]
+#[cfg(erase_components)]
+pub fn share_view_fn<'a, IV: IntoView + 'static>(
+    f: impl Fn() -> IV + Send + Sync + 'a,
+) -> impl Fn() -> leptos::prelude::AnyView + Clone + Send + Sync {
+    use leptos::prelude::IntoAny;
+
+    share_fn(move || f().into_any())
 }
 
 #[doc(hidden)]
