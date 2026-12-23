@@ -21,6 +21,20 @@ fn click_count() {
 }
 
 #[test]
+fn click_count_reads_closure_on_each_render() {
+    let owner = Owner::new();
+    owner.set();
+    let count = RwSignal::new(1);
+
+    let en = td!(Locale::en, second_namespace.click_count, count = move || count.get());
+    assert_eq_rendered!(en.clone(), "You clicked 1 times");
+    assert_eq_rendered!(en(), "You clicked 1 times");
+
+    count.set(2);
+    assert_eq_rendered!(en, "You clicked 2 times");
+}
+
+#[test]
 fn click_to_inc() {
     let en = td!(Locale::en, second_namespace.click_to_inc);
     assert_eq_rendered!(en, "Click to increment the counter");
