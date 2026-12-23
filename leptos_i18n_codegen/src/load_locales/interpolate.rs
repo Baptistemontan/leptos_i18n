@@ -823,7 +823,7 @@ impl Interpolation {
             quote! {
                 #[allow(non_camel_case_types)]
                 impl<#(#left_generics,)*> #ident<#(#right_generics,)*> {
-                    pub fn into_view(self) -> impl l_i18n_crate::reexports::leptos::IntoView + Clone + 'static {
+                    pub fn into_view(self) -> impl l_i18n_crate::__private::InterpolatedView {
                         #destructure
                         match #locale_field {
                             #(
@@ -856,9 +856,12 @@ impl Interpolation {
                     .get(key)
                     .unwrap_at("create_locale_impl_1");
 
+                let parts = parsed_value::to_parts(value, locale.top_locale_string_count);
                 let value = parsed_value::to_token_stream(value, locale.top_locale_string_count);
 
-                let wrapped_value = either_wrapper.wrap(i, value);
+                let either = either_wrapper.wrap(i, value);
+                let wrapped_value =
+                    quote!(l_i18n_crate::__private::locale_view!(#either, [#(#parts),*]));
 
                 let translations_key = Key::new(TRANSLATIONS_KEY).unwrap_at("TRANSLATIONS_KEY");
 

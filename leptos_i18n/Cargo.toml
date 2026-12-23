@@ -182,3 +182,6 @@ skip_feature_sets = [
 ]
 
 always_include_features = ["icu_compiled_data", "all_formats"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(erase_components)'] }
