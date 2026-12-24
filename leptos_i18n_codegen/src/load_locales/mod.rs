@@ -791,9 +791,11 @@ fn create_locale_type_inner<const IS_TOP: bool>(
                         }).collect::<TokenStream>()
                     });
                     let lit = parsed_value::to_token_stream(lit, locale.top_locale_string_count);
-                    let ts = if *literal_type == LiteralType::String {
+                    let ts = if !cfg!(feature = "dynamic_load") {
+                        quote!(#enum_ident::#ident #defaulted => #lit,)
+                    } else if *literal_type == LiteralType::String {
                         let strings_count = locale.top_locale_string_count;
-                        if cfg!(all(feature = "dynamic_load", not(feature = "ssr"))) {
+                        if cfg!(not(feature = "ssr")) {
                             quote! {
                                 #enum_ident::#ident #defaulted => {
                                     #[allow(unused)]
@@ -801,7 +803,7 @@ fn create_locale_type_inner<const IS_TOP: bool>(
                                     l_i18n_crate::__private::LitWrapper::new(#lit)
                                 }
                             }
-                        } else if cfg!(all(feature = "dynamic_load", feature = "ssr")) {
+                        } else {
                             quote! {
                                 #enum_ident::#ident #defaulted => {
                                     #[allow(unused)]
@@ -809,25 +811,11 @@ fn create_locale_type_inner<const IS_TOP: bool>(
                                     l_i18n_crate::__private::LitWrapperFut::new_not_fut(#lit)
                                 }
                             }
-                        } else {
-                            quote! {
-                                #enum_ident::#ident #defaulted => {
-                                    #[allow(unused)]
-                                    const #translations_key: &[&str; #strings_count] = #type_ident::#accessor();
-                                    l_i18n_crate::__private::LitWrapper::new(#lit)
-                                }
-                            }
-                        }
-                    } else if cfg!(feature = "dynamic_load") {
-                        quote! {
-                            #enum_ident::#ident #defaulted => {
-                                l_i18n_crate::__private::LitWrapperFut::new_not_fut(#lit)
-                            }
                         }
                     } else {
                         quote! {
                             #enum_ident::#ident #defaulted => {
-                                l_i18n_crate::__private::LitWrapper::new(#lit)
+                                l_i18n_crate::__private::LitWrapperFut::new_not_fut(#lit)
                             }
                         }
                     };
@@ -859,11 +847,11 @@ fn create_locale_type_inner<const IS_TOP: bool>(
                 } else {
                     quote! {
                         pub const fn #key(self) -> l_i18n_crate::__private::LitWrapper<#literal_type> {
-                            match self.0 {
+                            l_i18n_crate::__private::LitWrapper::new(match self.0 {
                                 #(
                                     #match_arms
                                 )*
-                            }
+                            })
                         }
                     }
                 }
@@ -975,8 +963,15 @@ fn create_locale_type_inner<const IS_TOP: bool>(
         }
     });
 
-    let string_holders = if IS_TOP {
+    // Without `dynamic_load` the strings are written where they are used.
+    let string_locales = if cfg!(feature = "dynamic_load") {
         locales
+    } else {
+        &[]
+    };
+
+    let string_holders = if IS_TOP {
+        string_locales
             .iter()
             .map(|locale| {
                 let locale_name = &*locale.top_locale_name.ident;
@@ -990,17 +985,10 @@ fn create_locale_type_inner<const IS_TOP: bool>(
                             <Self as l_i18n_crate::__private::fetch_translations::TranslationUnit>::request_strings().await
                         }
                     }
-                } else if cfg!(all(feature = "dynamic_load", feature = "ssr")) {
+                } else {
                     quote! {
                         pub fn get_translations() -> &'static [&'static str; #strings_count] {
                             <Self as l_i18n_crate::__private::fetch_translations::TranslationUnit>::register();
-                            <Self as l_i18n_crate::__private::fetch_translations::TranslationUnit>::STRINGS
-                        }
-                    }
-
-                } else {
-                    quote! {
-                        pub const fn get_translations() -> &'static [&'static str; #strings_count] {
                             <Self as l_i18n_crate::__private::fetch_translations::TranslationUnit>::STRINGS
                         }
                     }
@@ -1090,7 +1078,7 @@ fn create_locale_type_inner<const IS_TOP: bool>(
         quote! {}
     };
 
-    let string_accessors = locales.iter().map(|locale| {
+    let string_accessors = string_locales.iter().map(|locale| {
         let accessor_ident = strings_accessor_method_name(locale);
         let strings_count = locale.top_locale_string_count;
         match parent_ident {
@@ -1101,15 +1089,9 @@ fn create_locale_type_inner<const IS_TOP: bool>(
                             super::super::#parent::#accessor_ident().await
                         }
                     }
-                } else if cfg!(all(feature = "dynamic_load", feature = "ssr")) {
-                    quote! {
-                        pub fn #accessor_ident() -> &'static [&'static str; #strings_count] {
-                            super::super::#parent::#accessor_ident()
-                        }
-                    }
                 } else {
                     quote! {
-                        pub const fn #accessor_ident() -> &'static [&'static str; #strings_count] {
+                        pub fn #accessor_ident() -> &'static [&'static str; #strings_count] {
                             super::super::#parent::#accessor_ident()
                         }
                     }
@@ -1123,15 +1105,9 @@ fn create_locale_type_inner<const IS_TOP: bool>(
                             #string_holder::get_translations().await
                         }
                     }
-                } else if cfg!(all(feature = "dynamic_load", feature = "ssr")) {
-                    quote! {
-                        pub fn #accessor_ident() -> &'static [&'static str; #strings_count] {
-                            #string_holder::get_translations()
-                        }
-                    }
                 } else {
                     quote! {
-                        pub const fn #accessor_ident() -> &'static [&'static str; #strings_count] {
+                        pub fn #accessor_ident() -> &'static [&'static str; #strings_count] {
                             #string_holder::get_translations()
                         }
                     }
@@ -1140,7 +1116,7 @@ fn create_locale_type_inner<const IS_TOP: bool>(
         }
     });
 
-    let i18n_request_translations_fn = if IS_TOP {
+    let i18n_request_translations_fn = if IS_TOP && cfg!(feature = "dynamic_load") {
         let match_arms = locales.iter().map(|locale| {
             let string_holder = format_ident!("{}_{}", type_ident, locale.top_locale_name);
             let locale_name = &locale.top_locale_name;
@@ -1433,7 +1409,9 @@ fn create_namespaces_types(
         quote!()
     };
 
-    let translation_request_fn = if cfg!(all(feature = "dynamic_load", feature = "csr")) {
+    let translation_request_fn = if !cfg!(feature = "dynamic_load") {
+        quote!()
+    } else if cfg!(feature = "csr") {
         quote! {
             #[doc(hidden)]
             #[allow(unused_variables)]

@@ -890,8 +890,6 @@ impl Interpolation {
                 } else {
                     quote!{
                         #enum_ident::#locale_key #defaulted => {
-                            #[allow(unused)]
-                            const #translations_key: &[&str; #strings_count] = super::#locale_type_ident::#string_accessor();
                             #wrapped_value
                         }
                     }
@@ -944,8 +942,6 @@ impl Interpolation {
             }else {
                 quote!{
                     #enum_ident::#locale_key #defaulted => {
-                        #[allow(unused)]
-                        const #translations_key: &[&str; #strings_count] = super::#locale_type_ident::#string_accessor();
                         #value
                     }
                 }

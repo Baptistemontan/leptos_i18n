@@ -11,11 +11,8 @@ use leptos_i18n_parser::{
 
 use super::{interpolate::LOCALE_FIELD_KEY, plurals, ranges};
 
-pub const TRANSLATIONS_KEY: &str = if cfg!(feature = "dynamic_load") {
-    "__i18n_translations__"
-} else {
-    "I18N_TRANSLATIONS"
-};
+/// The variable holding the strings of a locale, only used with `dynamic_load`.
+pub const TRANSLATIONS_KEY: &str = "__i18n_translations__";
 
 impl<'a> From<&'a leptos_i18n_parser::parse_locales::parsed_value::Literal> for Literal<'a> {
     fn from(value: &'a leptos_i18n_parser::parse_locales::parsed_value::Literal) -> Self {
@@ -64,17 +61,12 @@ fn float_to_token_stream(value: f64) -> TokenStream {
 impl Literal<'_> {
     fn to_token_stream(&self, strings_count: usize) -> TokenStream {
         match self {
-            Literal::String(_, index) => {
-                let translations_key = Key::new(TRANSLATIONS_KEY).unwrap_at("TRANSLATIONS_KEY");
+            Literal::String(value, index) => {
                 if cfg!(feature = "dynamic_load") {
+                    let translations_key = Key::new(TRANSLATIONS_KEY).unwrap_at("TRANSLATIONS_KEY");
                     quote!(l_i18n_crate::__private::index_translations::<#strings_count, #index>(#translations_key))
                 } else {
-                    quote! {
-                        {
-                            const S: &str = l_i18n_crate::__private::index_translations::<#strings_count, #index>(#translations_key);
-                            S
-                        }
-                    }
+                    ToTokens::to_token_stream(value)
                 }
             }
             Literal::Signed(v) => ToTokens::to_token_stream(v),
