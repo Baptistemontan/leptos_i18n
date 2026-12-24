@@ -1,11 +1,10 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     fmt::Debug,
     future::Future,
     marker::PhantomData,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use leptos::{either::Either, ev, prelude::*};
@@ -279,14 +278,17 @@ fn get_new_path<L: Locale>(
     locale: Option<L>,
     segments: &RouteSegments<L>,
 ) -> String {
+    let old_locale_segments = segments(locale.unwrap_or_default());
+    let new_locale_segments = segments(new_locale);
+
     let mut new_path = location.pathname.with_untracked(|path_name| {
         localize_pathname(
             path_name,
             base_path,
             (new_locale != L::default()).then(|| new_locale.as_str()),
             locale.map(Locale::as_str),
-            segments.get(&locale.unwrap_or_default()).map(Vec::as_slice),
-            segments.get(&new_locale).map(Vec::as_slice),
+            Some(&old_locale_segments),
+            Some(&new_locale_segments),
         )
     });
 
@@ -383,7 +385,7 @@ fn update_path_effect<L: Locale>(
             return new_locale;
         }
 
-        let new_path = get_new_path(&location, base_path, new_locale, Some(prev_loc), &segments);
+        let new_path = get_new_path(&location, base_path, new_locale, Some(prev_loc), &*segments);
 
         let navigate = navigate.clone();
 
@@ -431,7 +433,7 @@ fn correct_locale_prefix_effect<L: Locale>(
             path_locale.unwrap_or(current_locale)
         };
 
-        let new_path = get_new_path(&location, base_path, new_locale, path_locale, &segments);
+        let new_path = get_new_path(&location, base_path, new_locale, path_locale, &*segments);
 
         let navigate = navigate.clone();
 
@@ -539,7 +541,7 @@ where
         i18n.set_locale(locale);
         None
     } else {
-        maybe_redirect(previously_resolved_locale, base_path, &segments)
+        maybe_redirect(previously_resolved_locale, base_path, &*segments)
     };
 
     // Changing the locale on a history change would trigger the locale change effect, causing to
@@ -586,19 +588,23 @@ pub fn i18n_routing<L: Locale, View, Chil>(
 ) -> impl MatchNestedRoutes + Clone
 where
     View: ChooseView + Clone,
-    Chil: MatchNestedRoutes + Clone + 'static,
+    Chil: MatchNestedRoutes + Send + Clone + 'static,
 {
     let children = children.into_inner();
     let base_route = NestedRoute::new(StaticSegment(""), view)
         .ssr_mode(ssr_mode)
         .child(children);
 
-    let segments = generate_routes_for_each_locale::<L, _, _>(&base_route);
+    let segments = route_segments::<L, _, _>(base_route.clone());
 
-    I18nNestedRoute::new(base_path, base_route, Arc::new(segments))
+    I18nNestedRoute::new(base_path, base_route, segments)
 }
 
-type RouteSegments<L> = HashMap<L, Vec<Vec<PathSegment>>>;
+/// List the segments of every route for the given locale.
+///
+/// This walks all the routes, which is slow in a large application, so call it only when a path
+/// has to be rewritten for another locale.
+type RouteSegments<L> = dyn Fn(L) -> Vec<Vec<PathSegment>> + Send + Sync;
 
 #[derive(Clone)]
 struct I18nNestedRoute<L, View, Chil> {
@@ -808,27 +814,27 @@ where
     }
 }
 
-fn generate_routes_for_each_locale<L, View, Chil>(route: &BaseRoute<View, Chil>) -> RouteSegments<L>
+fn route_segments<L, View, Chil>(route: BaseRoute<View, Chil>) -> Arc<RouteSegments<L>>
 where
     L: Locale,
     View: ChooseView + Clone,
-    Chil: MatchNestedRoutes + Clone + 'static,
+    Chil: MatchNestedRoutes + Send + Clone + 'static,
 {
-    let mut segments = RouteSegments::default();
+    // `Chil` is not required to be `Sync`, the mutex is what makes the route shareable.
+    let route = Mutex::new(route);
 
-    for &locale in L::get_all() {
+    Arc::new(move |locale| {
+        let route = route.lock().unwrap_or_else(PoisonError::into_inner);
+
         set_current_route_locale(locale);
-        let inner_segments: Vec<_> = MatchNestedRoutes::generate_routes(route)
+        let segments = MatchNestedRoutes::generate_routes(&*route)
             .into_iter()
             .map(|generated_route| generated_route.segments)
             .collect();
+        reset_current_route_locale();
 
-        segments.insert(locale, inner_segments);
-    }
-
-    reset_current_route_locale();
-
-    segments
+        segments
+    })
 }
 
 #[doc(hidden)]
@@ -1126,5 +1132,109 @@ mod tests {
         // nothing is left for an unrelated later locale switch or navigation
         assert_eq!(history.take_locale(), None);
         assert!(!history.take());
+    }
+
+    leptos_i18n::declare_locales! {
+        path: leptos_i18n,
+        default: "en",
+        locales: ["en", "fr", "de"],
+        en: { about: "about" },
+        fr: { about: "a/propos" },
+        de: { about: "ueber" },
+    }
+
+    use i18n::Locale as Lang;
+    use leptos::children::ToChildren;
+    use leptos_router::OptionalParamSegment;
+
+    fn localized_about(locale: Lang) -> &'static str {
+        leptos_i18n::td_string!(locale, about)
+    }
+
+    /// Localized and not localized paths, both at the top level and below a nested route.
+    fn mixed_routes() -> RouteChildren<impl MatchNestedRoutes + Send + Clone + 'static> {
+        let about = || make_i18n_path::<Lang, _>(localized_about);
+        RouteChildren::to_children(move || {
+            (
+                NestedRoute::new((StaticSegment("users"), OptionalParamSegment("id")), || ())
+                    .ssr_mode(SsrMode::Async),
+                NestedRoute::new(about(), || ()),
+                NestedRoute::new(StaticSegment("docs"), || ()).child((
+                    NestedRoute::new(StaticSegment("intro"), || ()).ssr_mode(SsrMode::InOrder),
+                    NestedRoute::new(about(), || ()),
+                )),
+            )
+        })
+    }
+
+    #[test]
+    fn only_the_localized_paths_differ_between_locales() {
+        let routes = i18n_routing::<Lang, _, _>("/", mixed_routes(), SsrMode::default(), || ());
+
+        let generated = routes
+            .generate_routes()
+            .into_iter()
+            .map(|route| (route.segments, route.ssr_mode, route.methods))
+            .collect::<Vec<_>>();
+
+        let expected = [
+            (Some("en"), &["about"][..]),
+            (Some("fr"), &["a", "propos"]),
+            (Some("de"), &["ueber"]),
+            (None, &["about"]),
+        ]
+        .into_iter()
+        .flat_map(|(locale, about)| {
+            let about = about.iter().copied().map(seg).collect::<Vec<_>>();
+            let user_id = PathSegment::OptionalParam("id".into());
+            [
+                (vec![seg("users"), user_id], SsrMode::Async),
+                (about.clone(), SsrMode::OutOfOrder),
+                (vec![seg("docs"), seg("intro")], SsrMode::InOrder),
+                ([vec![seg("docs")], about].concat(), SsrMode::OutOfOrder),
+            ]
+            .map(|(path, ssr_mode)| {
+                let path = locale.map(seg).into_iter().chain(path).collect::<Vec<_>>();
+                (path, ssr_mode, [leptos_router::Method::Get].into())
+            })
+        })
+        .collect::<Vec<_>>();
+
+        assert_eq!(generated, expected);
+    }
+
+    #[test]
+    fn switching_locale_uses_the_routes_of_both_locales() {
+        Owner::new().with(|| {
+            let segments = route_segments::<Lang, _, _>(
+                NestedRoute::new(StaticSegment(""), || ()).child(mixed_routes().into_inner()),
+            );
+
+            for (old_path, old_locale, new_locale, new_path) in [
+                ("/about", None, Lang::fr, "/fr/a/propos"),
+                ("/fr/a/propos", Some(Lang::fr), Lang::de, "/de/ueber"),
+                (
+                    "/de/docs/ueber",
+                    Some(Lang::de),
+                    Lang::fr,
+                    "/fr/docs/a/propos",
+                ),
+                ("/fr/docs/a/propos", Some(Lang::fr), Lang::en, "/docs/about"),
+                ("/users/42", None, Lang::de, "/de/users/42"),
+                ("/fr/docs/intro", Some(Lang::fr), Lang::de, "/de/docs/intro"),
+            ] {
+                let location = Location {
+                    pathname: Memo::new(move |_| old_path.to_owned()),
+                    search: Memo::new(|_| String::new()),
+                    query: Memo::new(|_| Default::default()),
+                    hash: Memo::new(|_| String::new()),
+                    state: signal(Default::default()).0,
+                };
+                assert_eq!(
+                    get_new_path(&location, "/", new_locale, old_locale, &*segments),
+                    new_path
+                );
+            }
+        });
     }
 }
